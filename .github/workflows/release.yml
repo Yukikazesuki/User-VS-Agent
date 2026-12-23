@@ -41,7 +41,8 @@ jobs:
         id: bundle
         shell: pwsh
         run: |
-          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-Content package.json -Raw -Encoding UTF8 | ConvertFrom-Json
           $ver = $pkg.version
           $tag = if ("${{ github.event_name }}" -eq "push") {
             "${{ github.ref_name }}"
@@ -50,13 +51,55 @@ jobs:
           } else {
             "v$ver"
           }
-          $exeName = "User VS Agent-$ver-win-x64.exe"
+
+          $exeFile = Get-ChildItem -Path "release" -Filter "*.exe" -File | Select-Object -First 1
+          if (-not $exeFile) {
+            throw "No portable .exe found in release/"
+          }
+
+          $guideFile = Get-ChildItem -Path "." -Filter "*.md" -File | Where-Object { $_.Name -ne "README.md" } | Select-Object -First 1
+          if (-not $guideFile) {
+            $guideFile = Get-Item "README.md"
+          }
+
           $zipName = "User-VS-Agent-$tag-win-x64-with-guide.zip"
-          Copy-Item -Path "使用说明.md" -Destination "release\使用说明.md" -Force
-          tar -a -cf "release\$zipName" -C release $exeName "使用说明.md"
-          echo "tag=$tag" >> $env:GITHUB_OUTPUT
-          echo "zip_path=release/$zipName" >> $env:GITHUB_OUTPUT
-          echo "exe_path=release/$exeName" >> $env:GITHUB_OUTPUT
+          $zipPath = Join-Path (Resolve-Path "release").Path $zipName
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create)
+          try {
+            $archive = New-Object System.IO.Compression.ZipArchive(
+              $fs,
+              [System.IO.Compression.ZipArchiveMode]::Create,
+              $false,
+              [System.Text.Encoding]::UTF8
+            )
+            try {
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive,
+                $exeFile.FullName,
+                $exeFile.Name,
+                [System.IO.Compression.CompressionLevel]::NoCompression
+              ) | Out-Null
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive,
+                $guideFile.FullName,
+                $guideFile.Name,
+                [System.IO.Compression.CompressionLevel]::Optimal
+              ) | Out-Null
+            } finally {
+              $archive.Dispose()
+            }
+          } finally {
+            $fs.Dispose()
+          }
+
+          Write-Host "Bundled: $($exeFile.Name) + $($guideFile.Name) -> $zipName"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "zip_path=release/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "exe_path=release/$($exeFile.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
