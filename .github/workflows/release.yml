@@ -1,0 +1,78 @@
+name: Build & Release Windows Portable
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (leave blank to use v<package.json version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck & Unit Tests
+        run: |
+          npm run typecheck
+          npm run test
+
+      - name: Build & Package Windows Portable EXE
+        run: npm run dist
+
+      - name: Bundle EXE with User Guide (UTF-8 ZIP)
+        id: bundle
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $tag = if ("${{ github.event_name }}" -eq "push") {
+            "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag }}".Trim()) {
+            "${{ inputs.tag }}".Trim()
+          } else {
+            "v$ver"
+          }
+          $exeName = "User VS Agent-$ver-win-x64.exe"
+          $zipName = "User-VS-Agent-$tag-win-x64-with-guide.zip"
+          Copy-Item -Path "使用说明.md" -Destination "release\使用说明.md" -Force
+          tar -a -cf "release\$zipName" -C release $exeName "使用说明.md"
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "zip_path=release/$zipName" >> $env:GITHUB_OUTPUT
+          echo "exe_path=release/$exeName" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.bundle.outputs.tag }}
+          name: User VS Agent ${{ steps.bundle.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.bundle.outputs.zip_path }}
+            ${{ steps.bundle.outputs.exe_path }}
+          body: |
+            ## User VS Agent (${{ steps.bundle.outputs.tag }})
+
+            高仿 VS Code Dark+ 的物理级只读桌面伴侣（免安装便携版，下载即用）。
+
+            ### 下载说明
+            - 推荐下载 **`User-VS-Agent-${{ steps.bundle.outputs.tag }}-win-x64-with-guide.zip`**（内含单文件便携 `.exe` + 中文 `使用说明.md`）
+            - 或直接下载单文件 **`User VS Agent-*.exe`**（软件内 `Help` / `?` 也已内置完整中文指南）
+            - 首次运行若弹出 Windows SmartScreen 提示，点 **「更多信息」→「仍要运行」** 即可。
